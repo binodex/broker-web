@@ -119,13 +119,14 @@ export const withdrawAmountHint = (
   if (!isPositiveDecimal(amount)) {
     return new PayError("VALIDATION_FAILED", "Invalid amount", { details: { field: "amount" } });
   }
-  const min = method?.withdrawal?.minUsd;
+  const inUsd = !context || context.balance.currency.toUpperCase() === "USD";
+  const min = inUsd ? method?.withdrawal?.minUsd : null;
   if (min && compareDecimal(amount, min) === -1) {
     return new PayError("AMOUNT_TOO_SMALL", "Amount below minimum", {
       details: { min, currency: "USD" },
     });
   }
-  const max = methods?.maxWithdrawUsd;
+  const max = inUsd ? methods?.maxWithdrawUsd : null;
   if (max && compareDecimal(amount, max) === 1) {
     return new PayError("AMOUNT_TOO_LARGE", "Amount above maximum", {
       details: { max, currency: "USD" },

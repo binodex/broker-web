@@ -113,6 +113,24 @@ describe("withdraw flow", () => {
     client.destroy();
   });
 
+  it("leaves the dollar limits to the server on a non-USD account and checks the balance in its currency", async () => {
+    const { flow, client } = setup(undefined, {
+      ...WITHDRAW_CONTEXT,
+      balance: { available: "830000.00", held: "0.00", total: "830000.00", withdrawable: "820000.00", currency: "RUB" },
+    });
+    flow.actions.start();
+    await vi.advanceTimersByTimeAsync(0);
+    flow.actions.setAddress(ADDRESS);
+    flow.actions.setAmount("5");
+    expect(flow.getSnapshot().amountError).toBeNull();
+    flow.actions.setAmount("400000");
+    expect(flow.getSnapshot().amountError).toBeNull();
+    flow.actions.setAmount("900000");
+    expect(flow.getSnapshot().amountError?.code).toBe("INSUFFICIENT_BALANCE");
+    flow.actions.destroy();
+    client.destroy();
+  });
+
   it("asks to confirm high slippage and re-quotes with +0.01 pp", async () => {
     let accepted: number | undefined;
     const { api, flow, client } = setup((request) => {
