@@ -9,6 +9,7 @@ import {
 import { isRetryable, type PayError } from "../../core/errors.js";
 import type { DepositFlowState } from "../../core/flows/deposit.js";
 import type { WithdrawFlowState } from "../../core/flows/withdraw.js";
+import { withdrawBonusGate } from "../../core/rules/bonus.js";
 import { errorMessage, type MessageKey } from "../../core/i18n/index.js";
 import { formatMoney } from "../../core/money.js";
 import type { FiatRail } from "../../core/types.js";
@@ -252,7 +253,9 @@ export const SubmitButton = forwardRef<HTMLButtonElement, ButtonProps>(function 
     const withdraw = state as WithdrawFlowState;
     if (withdraw.step === "status" || withdraw.step === "loading" || withdraw.step === "error") return null;
     pending = withdraw.step === "submitting" || withdraw.step === "quoting";
+    const gate = withdrawBonusGate(withdraw.bonus, withdraw.burnConsent);
     ready =
+      (gate === "none" || gate === "ready") &&
       !!withdraw.quote &&
       !withdraw.addressError &&
       !withdraw.amountError &&

@@ -93,6 +93,26 @@ describe("translator", () => {
     expect(errorMessage(t, new PayError("ORIGIN_MISMATCH", "secret"), "ru")).not.toContain("secret");
   });
 
+  it("explains a refused promo code by its reason and a locked withdrawal by its progress", () => {
+    const t = createTranslator("en");
+    const rejected = (reason?: string) =>
+      new PayError("PROMO_CODE_REJECTED", "x", { details: reason === undefined ? {} : { reason } });
+    expect(errorMessage(t, rejected("BONUS_EXPIRED"))).toBe("This code has expired.");
+    expect(errorMessage(t, rejected("SOMETHING_NEW"))).toBe("This code cannot be applied.");
+    expect(errorMessage(t, rejected())).toBe("This code cannot be applied.");
+    const locked = (details: { unlockPct?: number; progressPct?: number }) =>
+      new PayError("BONUS_WITHDRAWAL_LOCKED", "x", { details });
+    expect(errorMessage(t, locked({ unlockPct: 10, progressPct: 4.75 }))).toBe(
+      "Withdrawals open at 10% of the bonus volume. You have 4%.",
+    );
+    expect(errorMessage(t, locked({ unlockPct: 100 }))).toBe(
+      "Withdrawals are locked until you trade the bonus volume.",
+    );
+    expect(errorMessage(createTranslator("ru"), new PayError("OPEN_POSITIONS"), "ru")).toBe(
+      "Закройте открытые позиции перед выводом.",
+    );
+  });
+
   it("formats ETA", () => {
     const t = createTranslator("en");
     expect(formatEta(t, 45)).toBe("~45 s");

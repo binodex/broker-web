@@ -6,6 +6,7 @@ import { PayError, isAbortError, toPayError } from "../errors.js";
 import { compareDecimal, isPositiveDecimal, sanitizeAmountInput, toFixed2 } from "../money.js";
 import { createPoller, type Poller } from "../poll.js";
 import { isValidWithdrawAddress } from "../rules/address.js";
+import { withdrawBonusGate } from "../rules/bonus.js";
 import { acceptSlippagePct } from "../rules/slippage.js";
 import { createStore } from "../store.js";
 import type {
@@ -14,6 +15,7 @@ import type {
   PayMethods,
   SlippageWarning,
   Withdrawal,
+  WithdrawalBonus,
   WithdrawalQuote,
   WithdrawalStatus,
 } from "../types.js";
@@ -44,6 +46,10 @@ export interface WithdrawFlowState {
   acceptedSlippagePct: number | null;
   twoFactorRequired: boolean;
   twoFactorCode: string;
+  /** The live promo bonus from the context: it may lock the withdrawal or be burned by it. */
+  bonus: WithdrawalBonus | null;
+  /** The user agreed that the withdrawal burns what is left of the bonus. */
+  burnConsent: boolean;
   withdrawal: Withdrawal | null;
   submitError: PayError | null;
   error: PayError | null;
@@ -57,6 +63,8 @@ export interface WithdrawFlowActions {
   setMax: () => void;
   acceptSlippage: () => void;
   setTwoFactorCode: (value: string) => void;
+  /** Sends `confirm_burn_bonus: true` with the withdrawal; needed while a bonus is live. */
+  setBurnConsent: (value: boolean) => void;
   submit: () => Promise<void>;
   requote: () => void;
   refreshContext: () => Promise<void>;
@@ -89,6 +97,8 @@ const INITIAL: WithdrawFlowState = {
   acceptedSlippagePct: null,
   twoFactorRequired: false,
   twoFactorCode: "",
+  bonus: null,
+  burnConsent: false,
   withdrawal: null,
   submitError: null,
   error: null,
@@ -105,6 +115,15 @@ export const isTerminalWithdrawal = (withdrawal: Withdrawal): boolean =>
   TERMINAL.has(withdrawal.status);
 
 const TWO_FA_CODES = new Set(["TWO_FA_REQUIRED", "TWO_FA_INVALID", "TWO_FA_REUSED", "TWO_FA_LOCKED"]);
+
+// The server saw a bonus the form did not, or a different one: the context is read again.
+const BONUS_CODES = new Set([
+  "BONUS_WITHDRAWAL_LOCKED",
+  "BONUS_BURN_CONFIRM_REQUIRED",
+  "BONUS_BURN_PENDING",
+  "BONUS_CHANGED",
+  "OPEN_POSITIONS",
+]);
 
 export const withdrawableOf = (context: PayContext | null): string | null =>
   context ? (context.balance.withdrawable ?? context.balance.available) : null;
@@ -138,6 +157,22 @@ export const withdrawAmountHint = (
   return null;
 };
 
+// What the form already knows the server would refuse, as the error the server would send.
+const bonusBlock = (gate: ReturnType<typeof withdrawBonusGate>, bonus: WithdrawalBonus | null): PayError | null => {
+  switch (gate) {
+    case "burn-pending":
+      return new PayError("BONUS_BURN_PENDING");
+    case "locked":
+      return new PayError("BONUS_WITHDRAWAL_LOCKED", "BONUS_WITHDRAWAL_LOCKED", {
+        details: bonus ? { unlockPct: bonus.unlockPct, progressPct: bonus.progressPct } : {},
+      });
+    case "consent":
+      return new PayError("BONUS_BURN_CONFIRM_REQUIRED");
+    default:
+      return null;
+  }
+};
+
 export const createWithdrawFlow = (
   client: PayClient,
   options: WithdrawFlowOptions = {},
@@ -155,6 +190,11 @@ export const createWithdrawFlow = (
   let destroyed = false;
   let started = false;
   let intent = 0;
+
+  const applyContext = (context: PayContext) => {
+    const bonus = context.withdrawal?.bonus ?? null;
+    set({ context, bonus, ...(bonus ? {} : { burnConsent: false }) });
+  };
 
   const clearQuote = () => {
     if (quoteTimer !== null) timers.clearTimeout(quoteTimer);
@@ -296,8 +336,8 @@ export const createWithdrawFlow = (
         const crypto = methods.methods.filter(
           (entry): entry is CryptoMethod => entry.kind === "crypto",
         );
+        applyContext(context);
         set({
-          context,
           methods,
           method: get().method ?? crypto[0] ?? null,
           twoFactorRequired: context.withdrawal?.twoFactorRequired ?? false,
@@ -373,12 +413,20 @@ export const createWithdrawFlow = (
       if (twoFactorCode === get().twoFactorCode) return;
       set({ twoFactorCode, submitError: null });
     },
+    setBurnConsent: (value) => {
+      if (value === get().burnConsent || formLocked()) return;
+      const submitError = get().submitError;
+      set({
+        burnConsent: value,
+        ...(submitError?.code === "BONUS_BURN_CONFIRM_REQUIRED" ? { submitError: null } : {}),
+      });
+    },
     requote: () => runQuote(0),
     refreshContext: async () => {
       try {
         const context = await client.getContext();
         if (!destroyed) {
-          set({ context });
+          applyContext(context);
           validate();
         }
       } catch {
@@ -390,6 +438,12 @@ export const createWithdrawFlow = (
       if (!s.method || !s.quote || s.step === "submitting" || s.step === "status") return;
       const { addressError, amountError } = validate();
       if (addressError || amountError) return;
+      const gate = withdrawBonusGate(s.bonus, s.burnConsent);
+      const blocked = bonusBlock(gate, s.bonus);
+      if (blocked) {
+        set({ submitError: blocked });
+        return;
+      }
       if (s.twoFactorRequired && s.twoFactorCode.length !== 6) {
         set({ step: "two-factor" });
         return;
@@ -401,6 +455,7 @@ export const createWithdrawFlow = (
         quote: s.quote,
         ...(s.acceptedSlippagePct !== null ? { acceptSlippagePct: s.acceptedSlippagePct } : {}),
         ...(s.twoFactorRequired && s.twoFactorCode ? { twoFactorCode: s.twoFactorCode } : {}),
+        ...(gate === "ready" ? { confirmBurnBonus: true } : {}),
       };
       const idempotencyKey = intents.keyFor(toCreateWithdrawalBody(input));
       const token = intent;
@@ -425,7 +480,7 @@ export const createWithdrawFlow = (
           const inFlight = await client
             .getContext()
             .then((context) => {
-              if (!destroyed) set({ context });
+              if (!destroyed) applyContext(context);
               return context.withdrawal?.inFlightId ?? null;
             })
             .catch(() => null);
@@ -434,6 +489,11 @@ export const createWithdrawFlow = (
             track(inFlight, null);
             return;
           }
+        }
+        if (BONUS_CODES.has(payError.code)) {
+          // A changed bonus burns another sum: the consent is asked again.
+          if (payError.code === "BONUS_CHANGED") set({ burnConsent: false });
+          void actions.refreshContext();
         }
         if (TWO_FA_CODES.has(payError.code)) {
           set({
@@ -468,6 +528,7 @@ export const createWithdrawFlow = (
         quote: null,
         quoteError: null,
         twoFactorCode: "",
+        burnConsent: false,
         withdrawal: null,
       });
       void actions.refreshContext();

@@ -4,6 +4,10 @@ import {
   API_B,
   CLIENT_ID,
   CONTEXT,
+  activeBonus,
+  attachedBonus,
+  bonusPreview,
+  bonuses,
   createFakeFetch,
   json,
   payError,
@@ -11,6 +15,7 @@ import {
   frameTicket,
   sessionSpy,
   withdrawal,
+  withdrawContextWithBonus,
   type FakeRequest,
 } from "../../test/pay-api.js";
 import { createPayClient } from "./client.js";
@@ -744,6 +749,178 @@ describe("review fixes", () => {
     await failing;
     await client.getContext();
     expect(api.calls("/broker/pay/context").at(-1)?.base).toBe(API_C);
+    client.destroy();
+  });
+});
+
+describe("promo codes", () => {
+  it("reads the bonuses and previews, attaches and detaches a code", async () => {
+    const api = createFakeFetch((request) => {
+      switch (`${request.method} ${request.path}`) {
+        case "GET /broker/pay/bonuses":
+          return json(200, bonuses({ active: activeBonus({ code: "LIVE10", type: "FIXED", value: "10" }) }));
+        case "POST /broker/pay/bonuses/preview":
+          return json(200, bonusPreview({ estimated_bonus_usd: "25.00" }));
+        case "POST /broker/pay/bonuses/attach":
+          return json(200, bonuses({ attached: attachedBonus() }));
+        case "DELETE /broker/pay/bonuses/attach":
+          return json(200, bonuses());
+        default:
+          return undefined;
+      }
+    });
+    const client = createPayClient({ mode: "deposit", createSession: sessionSpy(), fetch: api.fetch });
+
+    const loaded = await client.getBonuses();
+    expect(loaded.enabled).toBe(true);
+    expect(loaded.attached).toBeNull();
+    expect(loaded.active).toMatchObject({
+      code: "LIVE10",
+      type: "FIXED",
+      value: "10",
+      status: "ACTIVE",
+      bonusLeftUsd: "42.10",
+      wageredUsd: "450.00",
+      goalUsd: "1500.00",
+      progressPct: 30,
+      withdrawalUnlockPct: 10,
+      durationHours: 72,
+    });
+
+    const preview = await client.previewBonus("WELCOME50", "250");
+    expect(api.calls("/broker/pay/bonuses/preview", "POST")[0]?.body).toEqual({ code: "WELCOME50", amount_usd: "250" });
+    expect(preview).toMatchObject({
+      valid: true,
+      code: "WELCOME50",
+      reason: null,
+      estimatedBonusUsd: "25.00",
+      bonus: { code: "WELCOME50", title: "Welcome bonus", maxBonusUsd: "100.00", firstDepositOnly: false },
+    });
+    await client.previewBonus("WELCOME50");
+    expect(api.calls("/broker/pay/bonuses/preview", "POST")[1]?.body).toEqual({ code: "WELCOME50" });
+
+    const attached = await client.attachBonus("WELCOME50");
+    expect(api.calls("/broker/pay/bonuses/attach", "POST")[0]?.body).toEqual({ code: "WELCOME50" });
+    expect(attached.attached).toMatchObject({ code: "WELCOME50", type: "PERCENT", value: "50", minDepositUsd: "20.00" });
+
+    const detached = await client.detachBonus();
+    const detach = api.calls("/broker/pay/bonuses/attach", "DELETE")[0];
+    expect(detach?.body).toBeUndefined();
+    expect(authOf(detach)).toMatch(TOKEN_PATTERN);
+    expect(detached).toEqual({ enabled: true, attached: null, active: null });
+    client.destroy();
+  });
+
+  it("reads a refused preview with its reason and tolerates a bare one", async () => {
+    let body: unknown = bonusPreview({ valid: false, reason: "BONUS_EXPIRED", bonus: null });
+    const api = createFakeFetch((request) =>
+      request.path === "/broker/pay/bonuses/preview" ? json(200, body) : undefined,
+    );
+    const client = createPayClient({ mode: "deposit", createSession: sessionSpy(), fetch: api.fetch });
+    expect(await client.previewBonus("OLD")).toMatchObject({ valid: false, reason: "BONUS_EXPIRED", bonus: null });
+    body = { valid: false };
+    expect(await client.previewBonus("NOPE")).toMatchObject({ valid: false, code: "", reason: "BONUS_CODE_NOT_FOUND" });
+    body = { valid: "yes" };
+    await expect(client.previewBonus("NOPE")).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    client.destroy();
+  });
+
+  it("rejects a bonuses answer without enabled and a bonus of an unknown type", async () => {
+    let body: unknown = { attached: null };
+    const api = createFakeFetch((request) => (request.path === "/broker/pay/bonuses" ? json(200, body) : undefined));
+    const client = createPayClient({ mode: "deposit", createSession: sessionSpy(), fetch: api.fetch });
+    await expect(client.getBonuses()).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    body = bonuses({ attached: attachedBonus({ type: "CASHBACK" }) });
+    await expect(client.getBonuses()).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    body = bonuses({ enabled: false, attached: attachedBonus({ title: null, withdrawal_unlock_pct: 250 }) });
+    expect((await client.getBonuses()).attached).toMatchObject({ title: "WELCOME50", withdrawalUnlockPct: 100 });
+    client.destroy();
+  });
+
+  it("answers NOT_FOUND on a backend without promo codes, without failing the session", async () => {
+    const events: PayEvent[] = [];
+    const api = createFakeFetch((request) => (request.path === "/broker/pay/context" ? json(200, CONTEXT) : undefined));
+    const client = createPayClient({
+      mode: "deposit",
+      createSession: sessionSpy(),
+      fetch: api.fetch,
+      onEvent: (event) => events.push(event),
+    });
+    await expect(client.getBonuses()).rejects.toMatchObject({ code: "NOT_FOUND", status: 404 });
+    expect(client.state.getSnapshot().status).toBe("ready");
+    await expect(client.getContext()).resolves.toMatchObject({ mode: "deposit" });
+    expect(events.filter((event) => event.type === "error")).toEqual([]);
+    client.destroy();
+  });
+
+  it("maps the promo and bonus 409s, keeps unknown 409s as before", async () => {
+    let reply = payError(409, "PROMO_CODE_REJECTED", { reason: "USER_LIMIT_REACHED" });
+    const api = createFakeFetch((request) => (request.path === "/broker/pay/bonuses/attach" ? reply : undefined));
+    const client = createPayClient({ mode: "deposit", createSession: sessionSpy(), fetch: api.fetch });
+    await expect(client.attachBonus("WELCOME50")).rejects.toMatchObject({
+      code: "PROMO_CODE_REJECTED",
+      status: 409,
+      details: { reason: "USER_LIMIT_REACHED" },
+    });
+    reply = payError(409, "BONUS_WITHDRAWAL_LOCKED", { unlock_pct: 10, progress_pct: 4.5 });
+    await expect(client.attachBonus("X")).rejects.toMatchObject({
+      code: "BONUS_WITHDRAWAL_LOCKED",
+      details: { unlockPct: 10, progressPct: 4.5 },
+    });
+    for (const code of ["BONUS_BURN_CONFIRM_REQUIRED", "BONUS_BURN_PENDING", "BONUS_CHANGED", "OPEN_POSITIONS"]) {
+      reply = payError(409, code);
+      await expect(client.attachBonus("X")).rejects.toMatchObject({ code, status: 409 });
+    }
+    reply = payError(409, "SOMETHING_NEW", { reason: "x".repeat(200) });
+    await expect(client.attachBonus("X")).rejects.toMatchObject({ code: "IDEMPOTENCY_IN_PROGRESS", status: 409 });
+    reply = payError(400, "VALIDATION_FAILED", { field: "code" });
+    await expect(client.attachBonus("")).rejects.toMatchObject({ code: "VALIDATION_FAILED", details: { field: "code" } });
+    client.destroy();
+  });
+
+  it("reads the withdrawal bonus from the context and sends the burn consent", async () => {
+    const api = createFakeFetch((request) => {
+      if (request.path === "/broker/pay/context") return json(200, withdrawContextWithBonus({ unlock_pct: 10, progress_pct: 30 }));
+      if (request.path === "/broker/pay/withdrawals") return json(201, withdrawal());
+      return undefined;
+    });
+    const client = createPayClient({ mode: "withdraw", createSession: sessionSpy(), fetch: api.fetch });
+    const context = await client.getContext();
+    expect(context.withdrawal?.bonus).toEqual({
+      status: "ACTIVE",
+      bonusLeftUsd: "42.10",
+      progressPct: 30,
+      unlockPct: 10,
+      unlocked: true,
+    });
+    await client.createWithdrawal(
+      { methodId: "crypto:bsc:usdc", address: "0xabc", amount: "100", confirmBurnBonus: true },
+      { idempotencyKey: "bp_withdraw_key_1" },
+    );
+    await client.createWithdrawal(
+      { methodId: "crypto:bsc:usdc", address: "0xabc", amount: "100", confirmBurnBonus: false },
+      { idempotencyKey: "bp_withdraw_key_2" },
+    );
+    const [first, second] = api.calls("/broker/pay/withdrawals", "POST");
+    expect(first?.body).toMatchObject({ confirm_burn_bonus: true });
+    expect(second?.body).not.toHaveProperty("confirm_burn_bonus");
+    client.destroy();
+  });
+
+  it("reads a withdrawal bonus it cannot fully parse as locked rather than failing the form", async () => {
+    const api = createFakeFetch((request) =>
+      request.path === "/broker/pay/context"
+        ? json(200, withdrawContextWithBonus({ status: "WEIRD", unlocked: "yes", unlock_pct: null, progress_pct: -5 }))
+        : undefined,
+    );
+    const client = createPayClient({ mode: "withdraw", createSession: sessionSpy(), fetch: api.fetch });
+    expect((await client.getContext()).withdrawal?.bonus).toEqual({
+      status: "ACTIVE",
+      bonusLeftUsd: "42.10",
+      progressPct: 0,
+      unlockPct: 100,
+      unlocked: false,
+    });
     client.destroy();
   });
 });

@@ -7,6 +7,7 @@ import { useWithdrawFlowStore } from "../context.js";
 import { useStepFocus } from "./focus.js";
 import { partProps, type PartStyleProps } from "../part.js";
 import { Balance, Close, ErrorMessage, Loader, SubmitButton } from "../components/basic.js";
+import { WithdrawBonus } from "../components/bonus.js";
 import { RestartButton } from "../components/deposit.js";
 import { AddressInput, AmountInput, TwoFactorInput } from "../components/inputs.js";
 import { CurrencyPicker, NetworkPicker } from "../components/pickers.js";
@@ -27,6 +28,8 @@ export interface WithdrawFormComponents {
   SubmitButton: ComponentType;
   Status: ComponentType;
   RestartButton: ComponentType;
+  /** The live promo bonus: a lock, a wait for open positions, or the burn consent. */
+  WithdrawBonus: ComponentType;
 }
 
 const DEFAULTS: WithdrawFormComponents = {
@@ -44,6 +47,7 @@ const DEFAULTS: WithdrawFormComponents = {
   SubmitButton,
   Status,
   RestartButton,
+  WithdrawBonus,
 };
 
 export type WithdrawFormProps = Omit<HTMLAttributes<HTMLDivElement>, "className" | "style" | "children"> &
@@ -107,6 +111,7 @@ export const WithdrawForm = forwardRef<HTMLDivElement, WithdrawFormProps>(functi
                 <c.Quote />
                 <c.SlippageWarning />
                 <c.TwoFactorInput />
+                <c.WithdrawBonus />
               </>
             )}
             <c.ErrorMessage />

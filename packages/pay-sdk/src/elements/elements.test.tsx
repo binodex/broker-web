@@ -13,6 +13,10 @@ import {
   WIDGET_A,
   WIDGET_B,
   WITHDRAW_METHODS,
+  activeBonus,
+  attachedBonus,
+  bonusPreview,
+  bonuses,
   createFakeFetch,
   cryptoDeposit,
   fiatDeposit,
@@ -20,6 +24,7 @@ import {
   payError,
   sessionSpy,
   withdrawal,
+  withdrawContextWithBonus,
   type FakeReply,
   type FakeRequest,
 } from "../../test/pay-api.js";
@@ -127,11 +132,16 @@ const depositApi = (extra: (request: FakeRequest) => FakeReply | undefined = () 
     }
   });
 
-const withdrawApi = () =>
+const withdrawApi = (
+  extra: (request: FakeRequest) => FakeReply | undefined = () => undefined,
+  context: Record<string, unknown> = WITHDRAW_CONTEXT,
+) =>
   createFakeFetch((request) => {
+    const custom = extra(request);
+    if (custom !== undefined) return custom;
     switch (`${request.method} ${request.path}`) {
       case "GET /broker/pay/context":
-        return json(200, WITHDRAW_CONTEXT);
+        return json(200, context);
       case "GET /broker/pay/methods":
         return json(200, WITHDRAW_METHODS);
       case "POST /broker/pay/withdrawals/quote":
@@ -1104,5 +1114,332 @@ describe("regional domains", () => {
   it("loads no font when fontBaseUrl is false", async () => {
     await mount(depositApi(), { fontBaseUrl: false });
     expect(added).toHaveLength(0);
+  });
+});
+
+describe("promo codes", () => {
+  const view = () => part("promo")?.getAttribute("data-view") ?? null;
+
+  // The context's server_time drives the clock that counts the code's time left.
+  const promoApi = (handler: (request: FakeRequest) => FakeReply | undefined) =>
+    depositApi((request) => {
+      if (request.method === "GET" && request.path === "/broker/pay/context") {
+        return json(200, { ...CONTEXT, server_time: Date.now() });
+      }
+      return handler(request);
+    });
+
+  const renderDeposit = async (api: ReturnType<typeof depositApi>, props: { unstyled?: boolean } = {}) => {
+    await render(
+      <Pay.Root mode="deposit" createSession={sessionSpy()} fetch={api.fetch} locale="en" {...props}>
+        <Pay.DepositForm />
+      </Pay.Root>,
+    );
+    await settle(10);
+  };
+
+  it("opens the field, applies a code, shows its terms and removes it", async () => {
+    let attached = false;
+    const api = promoApi((request) => {
+      switch (`${request.method} ${request.path}`) {
+        case "GET /broker/pay/bonuses":
+          return json(200, bonuses(attached ? { attached: attachedBonus() } : {}));
+        case "POST /broker/pay/bonuses/preview":
+          return json(200, bonusPreview({ bonus: { ...attachedBonus(), first_deposit_only: true } }));
+        case "POST /broker/pay/bonuses/attach":
+          attached = true;
+          return json(200, bonuses({ attached: attachedBonus() }));
+        case "DELETE /broker/pay/bonuses/attach":
+          attached = false;
+          return json(200, bonuses());
+        default:
+          return undefined;
+      }
+    });
+    await renderDeposit(api);
+    expect(part("method-picker")).not.toBeNull();
+    expect(view()).toBe("collapsed");
+    expect(part("promo-toggle")?.textContent).toBe("Have a promo code?");
+    expect(api.calls("/broker/pay/bonuses")).toHaveLength(1);
+
+    await click(part("promo-toggle"));
+    expect(view()).toBe("editing");
+    const input = part("promo-input") as HTMLInputElement;
+    expect(document.activeElement).toBe(input);
+    expect((part("promo-apply") as HTMLButtonElement).disabled).toBe(true);
+    await type(input, "welcome 50");
+    expect(input.value).toBe("WELCOME50");
+    await click(part("promo-apply"));
+    await settle(10);
+
+    expect(api.calls("/broker/pay/bonuses/preview")[0]?.body).toEqual({ code: "WELCOME50" });
+    expect(api.calls("/broker/pay/bonuses/attach", "POST")[0]?.body).toEqual({ code: "WELCOME50" });
+    expect(view()).toBe("applied");
+    expect(part("promo-code")?.textContent).toBe("WELCOME50");
+    expect(part("promo-badge")?.textContent).toBe("Applied");
+    expect(part("promo-headline")?.textContent).toBe("+50% to your deposit, up to $100.00");
+    const terms = Object.fromEntries(
+      Array.from(part("promo-terms")?.querySelectorAll("[data-term]") ?? []).map((row) => [
+        row.getAttribute("data-term"),
+        [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent],
+      ]),
+    );
+    expect(terms).toEqual({
+      min: ["Minimum deposit", "$20.00"],
+      max: ["Bonus counts deposits up to", "$200.00"],
+      expires: ["Code valid for", "5 d"],
+    });
+    expect(Array.from(part("promo-rules")?.querySelectorAll("li") ?? []).map((li) => li.textContent)).toEqual([
+      "Trade a volume of 30× the bonus within 3 d after it is credited.",
+      "Withdrawals open after 10% of that volume.",
+      "A withdrawal burns the bonus left at that moment.",
+      "For the first deposit only.",
+    ]);
+
+    await click(part("promo-remove"));
+    await settle(10);
+    expect(api.calls("/broker/pay/bonuses/attach", "DELETE")).toHaveLength(1);
+    expect(view()).toBe("editing");
+    expect((part("promo-input") as HTMLInputElement).value).toBe("");
+    await click(part("promo-hide"));
+    expect(view()).toBe("collapsed");
+  });
+
+  it("shows why a code is refused, from the preview or from the attach", async () => {
+    let previewReply: FakeReply = json(200, bonusPreview({ valid: false, reason: "BONUS_EXPIRED", bonus: null }));
+    const api = promoApi((request) => {
+      switch (`${request.method} ${request.path}`) {
+        case "GET /broker/pay/bonuses":
+          return json(200, bonuses());
+        case "POST /broker/pay/bonuses/preview":
+          return previewReply;
+        case "POST /broker/pay/bonuses/attach":
+          return payError(409, "PROMO_CODE_REJECTED", { reason: "USER_LIMIT_REACHED" });
+        default:
+          return undefined;
+      }
+    });
+    await renderDeposit(api);
+    await click(part("promo-toggle"));
+    const input = part("promo-input") as HTMLInputElement;
+    await type(input, "OLD");
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await settle(10);
+    expect(api.calls("/broker/pay/bonuses/attach")).toHaveLength(0);
+    expect(part("promo-message")?.textContent).toBe("This code has expired.");
+    expect(part("promo-message")?.getAttribute("role")).toBe("alert");
+    expect(part("promo-message")?.getAttribute("data-reason")).toBe("BONUS_EXPIRED");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(input.getAttribute("aria-describedby")).toBe(part("promo-message")?.id);
+    expect(input.value).toBe("OLD");
+
+    await type(input, "OLD2");
+    expect(part("promo-message")).toBeNull();
+    previewReply = json(200, bonusPreview({ code: "OLD2" }));
+    await click(part("promo-apply"));
+    await settle(10);
+    expect(part("promo-message")?.textContent).toBe("You have already used this code.");
+    expect(view()).toBe("editing");
+
+    previewReply = json(200, bonusPreview({ valid: false, reason: "SOMETHING_NEW", bonus: null }));
+    await click(part("promo-apply"));
+    await settle(10);
+    expect(part("promo-message")?.textContent).toBe("This code cannot be applied.");
+  });
+
+  it("renders nothing on a backend without promo codes and leaves the deposit form whole", async () => {
+    const events: PayEvent[] = [];
+    const api = depositApi();
+    await render(
+      <Pay.Root mode="deposit" createSession={sessionSpy()} fetch={api.fetch} locale="en" onEvent={(event) => events.push(event)}>
+        <Pay.DepositForm />
+      </Pay.Root>,
+    );
+    await settle(10);
+    expect(api.calls("/broker/pay/bonuses")).toHaveLength(1);
+    expect(part("promo")).toBeNull();
+    expect(host.querySelector(".bp-promo")).toBeNull();
+    expect(part("method-picker")).not.toBeNull();
+    expect(part("error")).toBeNull();
+    expect(events.filter((event) => event.type === "error")).toEqual([]);
+    await pickFiat("fiat:ru:sbp");
+    expect(part("amount")).not.toBeNull();
+    expect(part("promo")).toBeNull();
+  });
+
+  it("renders nothing when promo codes are off for the user", async () => {
+    const api = promoApi((request) =>
+      request.path === "/broker/pay/bonuses" ? json(200, bonuses({ enabled: false })) : undefined,
+    );
+    await renderDeposit(api);
+    expect(api.calls("/broker/pay/bonuses")).toHaveLength(1);
+    expect(part("promo")).toBeNull();
+    expect(part("method-picker")).not.toBeNull();
+  });
+
+  it("shows a credited bonus as a progress line, without a code field", async () => {
+    const api = promoApi((request) =>
+      request.path === "/broker/pay/bonuses" ? json(200, bonuses({ active: activeBonus() })) : undefined,
+    );
+    await renderDeposit(api);
+    expect(view()).toBe("active");
+    expect(part("promo-input")).toBeNull();
+    expect(part("promo-toggle")).toBeNull();
+    const line = part("promo-active");
+    expect(line?.getAttribute("data-status")).toBe("ACTIVE");
+    expect(line?.textContent).toContain("Bonus WELCOME50");
+    expect(line?.textContent).toContain("30%");
+    expect(line?.textContent).toContain("Volume $450.00 of $1500.00");
+    expect(line?.textContent).toContain("2 d left");
+    expect(part("bonus-progress")?.getAttribute("aria-valuenow")).toBe("30");
+  });
+
+  it("keeps the promo block on the crypto address screen", async () => {
+    const api = promoApi((request) =>
+      request.path === "/broker/pay/bonuses" ? json(200, bonuses({ attached: attachedBonus() })) : undefined,
+    );
+    await renderDeposit(api);
+    expect(view()).toBe("applied");
+    await click(host.querySelector('[data-binodex-pay="method-option"][data-kind="crypto"]'));
+    await settle(10);
+    expect(host.querySelector('[data-binodex-pay="deposit-form"]')?.getAttribute("data-screen")).toBe("crypto");
+    expect(parts("promo")).toHaveLength(1);
+    expect(view()).toBe("applied");
+    expect(api.calls("/broker/pay/bonuses")).toHaveLength(1);
+  });
+
+  it("drops every bp- class when unstyled and serves usePromoCode to a layout of one's own", async () => {
+    const seen: string[] = [];
+    function Custom() {
+      const promo = Pay.usePromoCode();
+      seen.push(promo.view);
+      return <span data-binodex-pay="custom-promo">{promo.attached?.code ?? promo.view}</span>;
+    }
+    const api = promoApi((request) =>
+      request.path === "/broker/pay/bonuses" ? json(200, bonuses({ attached: attachedBonus() })) : undefined,
+    );
+    await render(
+      <Pay.Root mode="deposit" createSession={sessionSpy()} fetch={api.fetch} locale="en" unstyled>
+        <Pay.PromoCode />
+        <Custom />
+      </Pay.Root>,
+    );
+    await settle(10);
+    expect(api.calls("/broker/pay/bonuses")).toHaveLength(1);
+    expect(part("custom-promo")?.textContent).toBe("WELCOME50");
+    expect(seen).toContain("hidden");
+    expect(part("promo")?.getAttribute("data-view")).toBe("applied");
+    expect(part("promo")?.querySelectorAll("[class*='bp-']")).toHaveLength(0);
+    expect(part("promo")?.className).toBe("");
+  });
+
+  it("stays hidden and silent in a withdraw root", async () => {
+    function Custom() {
+      return <span data-binodex-pay="custom-promo">{Pay.usePromoCode().view}</span>;
+    }
+    const api = withdrawApi();
+    await render(
+      <Pay.Root mode="withdraw" createSession={sessionSpy()} fetch={api.fetch} locale="en">
+        <Pay.PromoCode />
+        <Custom />
+      </Pay.Root>,
+    );
+    await settle(10);
+    expect(part("promo")).toBeNull();
+    expect(part("custom-promo")?.textContent).toBe("hidden");
+    expect(api.calls("/broker/pay/bonuses")).toHaveLength(0);
+  });
+});
+
+describe("withdrawals with a promo bonus", () => {
+  const fillWithdraw = async () => {
+    await type(host.querySelector<HTMLInputElement>('[data-binodex-pay="address"] input'), ADDRESS);
+    await type(host.querySelector<HTMLInputElement>('[data-binodex-pay="amount"] input'), "100");
+    await settle(450);
+  };
+  const submitButton = () => part("submit") as HTMLButtonElement | null;
+  const renderWithdraw = async (api: ReturnType<typeof withdrawApi>) => {
+    await render(
+      <Pay.Root mode="withdraw" createSession={sessionSpy()} fetch={api.fetch} locale="en">
+        <Pay.WithdrawForm />
+      </Pay.Root>,
+    );
+  };
+
+  it("asks for the burn consent before the submit and sends it", async () => {
+    const api = withdrawApi(undefined, withdrawContextWithBonus());
+    await renderWithdraw(api);
+    await fillWithdraw();
+    expect(part("quote")?.textContent).toContain("$0.45");
+    const notice = part("withdraw-bonus");
+    expect(notice?.getAttribute("data-gate")).toBe("consent");
+    expect(notice?.textContent).toContain("Withdrawal burns the bonus");
+    expect(notice?.textContent).toContain("The bonus left on your balance, up to $42.10, is burned with this withdrawal.");
+    const consent = part("burn-consent") as HTMLInputElement;
+    expect(consent.checked).toBe(false);
+    expect(consent.required).toBe(true);
+    expect(consent.closest("label")?.textContent).toBe("I understand that the remaining bonus will be burned");
+    expect(submitButton()?.disabled).toBe(true);
+
+    await click(consent);
+    expect(part("withdraw-bonus")?.getAttribute("data-gate")).toBe("ready");
+    expect(submitButton()?.disabled).toBe(false);
+    await click(submitButton());
+    await settle(10);
+    expect(api.calls("/broker/pay/withdrawals", "POST")[0]?.body).toMatchObject({ confirm_burn_bonus: true });
+    expect(part("status")).not.toBeNull();
+    expect(part("withdraw-bonus")).toBeNull();
+  });
+
+  it("shows the lock with its progress and keeps the submit off", async () => {
+    const api = withdrawApi(undefined, withdrawContextWithBonus({ unlocked: false, progress_pct: 4.5, unlock_pct: 10 }));
+    await renderWithdraw(api);
+    await fillWithdraw();
+    const notice = part("withdraw-bonus");
+    expect(notice?.getAttribute("data-gate")).toBe("locked");
+    expect(notice?.getAttribute("role")).toBe("note");
+    expect(notice?.textContent).toContain("Withdrawals open after you trade 10% of the bonus volume.");
+    expect(notice?.textContent).toContain("Volume traded: 4% of the 10% needed");
+    expect(part("bonus-progress")?.getAttribute("aria-valuemax")).toBe("10");
+    expect(part("bonus-progress")?.getAttribute("aria-valuenow")).toBe("4");
+    expect(part("burn-consent")).toBeNull();
+    expect(submitButton()?.disabled).toBe(true);
+  });
+
+  it("asks to close open positions while the bonus burns", async () => {
+    const api = withdrawApi(undefined, withdrawContextWithBonus({ status: "BURN_PENDING", unlocked: false }));
+    await renderWithdraw(api);
+    await fillWithdraw();
+    expect(part("withdraw-bonus")?.getAttribute("data-gate")).toBe("burn-pending");
+    expect(part("withdraw-bonus")?.textContent).toContain("Close your open positions.");
+    expect(submitButton()?.disabled).toBe(true);
+  });
+
+  it("explains the bonus 409s in words and asks for the consent again", async () => {
+    const api = withdrawApi(
+      (request) =>
+        request.method === "POST" && request.path === "/broker/pay/withdrawals" ? payError(409, "BONUS_CHANGED") : undefined,
+      withdrawContextWithBonus(),
+    );
+    await renderWithdraw(api);
+    await fillWithdraw();
+    await click(part("burn-consent"));
+    await click(submitButton());
+    await settle(10);
+    expect(part("error")?.getAttribute("data-error")).toBe("BONUS_CHANGED");
+    expect(part("error")?.textContent).toContain("Your bonus has changed. Check the terms and try again.");
+    expect((part("burn-consent") as HTMLInputElement).checked).toBe(false);
+    expect(submitButton()?.disabled).toBe(true);
+    expect(api.calls("/broker/pay/context").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("shows no bonus notice without a live bonus", async () => {
+    const api = withdrawApi();
+    await renderWithdraw(api);
+    await fillWithdraw();
+    expect(part("withdraw-bonus")).toBeNull();
+    expect(submitButton()?.disabled).toBe(false);
   });
 });

@@ -23,6 +23,15 @@ export type {
   WithdrawFlowState,
   WithdrawStep,
 } from "./flows/withdraw.js";
+export { createPromoFlow, promoViewOf } from "./flows/promo.js";
+export type {
+  PromoFlow,
+  PromoFlowActions,
+  PromoFlowState,
+  PromoPending,
+  PromoStatus,
+  PromoView,
+} from "./flows/promo.js";
 export {
   PROBE_TIMEOUT_MS,
   resolveHosts,
@@ -79,6 +88,19 @@ export type { NativeBounds, NativeRange } from "./rules/limits.js";
 export { addressFamily, isValidWithdrawAddress } from "./rules/address.js";
 export type { AddressFamily } from "./rules/address.js";
 export { acceptSlippagePct } from "./rules/slippage.js";
+export {
+  BONUS_REJECT_REASONS,
+  PROMO_CODE_MAX_LENGTH,
+  formatDuration,
+  isBonusRejectReason,
+  maxCountedDepositUsd,
+  normalizePromoCode,
+  promoReasonKey,
+  wholePercent,
+  withdrawBonusGate,
+  withdrawalUnlockRule,
+} from "./rules/bonus.js";
+export type { BonusRejectReason, WithdrawBonusGate, WithdrawalUnlockRule } from "./rules/bonus.js";
 export { getRuReceiptRule, getRuReceiptRuleForMethod, requiresRuReceipt } from "./rules/receipt.js";
 export type { ReceiptRule } from "./rules/receipt.js";
 export {

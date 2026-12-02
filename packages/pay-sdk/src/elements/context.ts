@@ -5,6 +5,7 @@ import type { AppearanceSkin } from "../core/appearance.js";
 import type { PayClient } from "../core/client.js";
 import type { PayError } from "../core/errors.js";
 import type { DepositFlow } from "../core/flows/deposit.js";
+import type { PromoFlow } from "../core/flows/promo.js";
 import type { WithdrawFlow } from "../core/flows/withdraw.js";
 import type { PayLocale, Translate } from "../core/i18n/index.js";
 import type { ReadableStore, Store } from "../core/store.js";
@@ -24,6 +25,8 @@ export interface PayRootValue {
   client: PayClient;
   mode: PayMode;
   flow: DepositFlow | WithdrawFlow;
+  /** Promo codes of a deposit root; null in withdraw mode. Loaded by the first promo part mounted. */
+  promo: PromoFlow | null;
   open: boolean;
   setOpen: (open: boolean) => void;
   restart: () => void;

@@ -23,12 +23,33 @@ export interface Branding {
 
 export type RequisitesDelivery = "raw" | "frame";
 
+/** A bonus credited and being traded through: `BURN_PENDING` ended while positions were open and burns once they close. */
+export type LiveBonusStatus = "ACTIVE" | "BURN_PENDING";
+
+/** The promo bonus a withdrawal meets (`GET /pay/context` in withdraw mode). */
+export interface WithdrawalBonus {
+  status: LiveBonusStatus;
+  /** What a withdrawal burns: what is left of the bonus. */
+  bonusLeftUsd: string | null;
+  /** How much of the bonus trading volume is done, 0-100. */
+  progressPct: number;
+  /** The share of the trading volume (0-100) that opens a withdrawal. */
+  unlockPct: number;
+  /** A withdrawal is open now; it burns what is left of the bonus. */
+  unlocked: boolean;
+}
+
 export interface PayContext {
   mode: PayMode;
   serverTime: number;
   tokenExpiresAt: number | null;
   balance: Balance;
-  withdrawal: { twoFactorRequired: boolean; inFlightId: string | null } | null;
+  withdrawal: {
+    twoFactorRequired: boolean;
+    inFlightId: string | null;
+    /** The live promo bonus, or null. An older backend never sends one. */
+    bonus: WithdrawalBonus | null;
+  } | null;
   requisitesDelivery: RequisitesDelivery;
   branding: Branding;
 }
@@ -252,6 +273,63 @@ export interface QuoteWithdrawalInput {
 export interface CreateWithdrawalInput extends QuoteWithdrawalInput {
   quote?: WithdrawalQuote;
   twoFactorCode?: string;
+  /** The user agreed that the withdrawal burns what is left of the promo bonus. */
+  confirmBurnBonus?: boolean;
+}
+
+export type BonusType = "FIXED" | "PERCENT";
+
+/** What a promo code gives and asks. */
+export interface BonusTerms {
+  type: BonusType;
+  /** USD for `FIXED`, percent of the deposit for `PERCENT`. */
+  value: string | null;
+  minDepositUsd: string | null;
+  /** The cap of a `PERCENT` bonus. */
+  maxBonusUsd: string | null;
+  /** Trading volume asked: this many times the bonus. */
+  wagerMultiplier: string | null;
+  /** Hours to reach the trading volume once the bonus is credited; null: until the code expires. */
+  durationHours: number | null;
+  /** ISO time until which the code takes deposits. */
+  codeExpiresAt: string | null;
+  /** The share of the trading volume (0, 10 or 100) that opens a withdrawal. */
+  withdrawalUnlockPct: number;
+}
+
+export interface AttachedBonus extends BonusTerms {
+  code: string;
+  title: string;
+}
+
+export interface ActiveBonus extends AttachedBonus {
+  status: LiveBonusStatus;
+  bonusUsd: string | null;
+  bonusLeftUsd: string | null;
+  wageredUsd: string | null;
+  goalUsd: string | null;
+  /** 0-100. */
+  progressPct: number;
+  expiresAt: string | null;
+  activatedAt: string | null;
+}
+
+export interface PayBonuses {
+  /** Promo codes are on for this user. */
+  enabled: boolean;
+  /** The code waiting for the next deposit. */
+  attached: AttachedBonus | null;
+  /** The bonus credited and being traded through. */
+  active: ActiveBonus | null;
+}
+
+export interface BonusPreview {
+  valid: boolean;
+  code: string;
+  /** Why the code does not apply (see `BONUS_REJECT_REASONS`); null when it does. */
+  reason: string | null;
+  estimatedBonusUsd: string | null;
+  bonus: (AttachedBonus & { firstDepositOnly: boolean }) | null;
 }
 
 export interface FrameTicket {

@@ -1,5 +1,6 @@
 import type { PayError } from "../errors.js";
 import { formatMoney } from "../money.js";
+import { promoReasonKey, wholePercent } from "../rules/bonus.js";
 import { enUi } from "./en-ui.js";
 import type { MessageKey } from "./en.js";
 
@@ -113,6 +114,17 @@ export const errorMessage = (
       return (details.field === "file" && details.max) || details.field === "file_base64"
         ? t("error.FILE_TOO_LARGE")
         : t("error.VALIDATION_FAILED");
+    case "PROMO_CODE_REJECTED":
+      return t(promoReasonKey(details.reason));
+    case "BONUS_WITHDRAWAL_LOCKED": {
+      const unlock = details.unlockPct;
+      return unlock !== undefined && unlock > 0 && unlock < 100 && details.progressPct !== undefined
+        ? t("error.BONUS_WITHDRAWAL_LOCKED_PCT", {
+            unlock: wholePercent(unlock),
+            progress: wholePercent(details.progressPct),
+          })
+        : t("error.BONUS_WITHDRAWAL_LOCKED");
+    }
     default:
       return t(`error.${code}` as MessageKey);
   }

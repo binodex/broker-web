@@ -26,6 +26,7 @@ import {
   RestartButton,
   type OnrampDisplay,
 } from "../components/deposit.js";
+import { PromoCode } from "../components/bonus.js";
 import { AmountInput, PhoneInput } from "../components/inputs.js";
 import { CurrencyPicker, MethodPicker, NetworkPicker } from "../components/pickers.js";
 import { Quote, Status } from "../components/status.js";
@@ -53,6 +54,8 @@ export interface DepositFormComponents {
   /** Gets the form's `onrampDisplay`. */
   Onramp: ComponentType<{ display?: OnrampDisplay }>;
   Status: ComponentType;
+  /** Under the methods and under the deposit address; renders nothing without promo codes. */
+  PromoCode: ComponentType;
 }
 
 const DEFAULTS: DepositFormComponents = {
@@ -77,6 +80,7 @@ const DEFAULTS: DepositFormComponents = {
   RestartButton,
   Onramp,
   Status,
+  PromoCode,
 };
 
 export type DepositFormProps = Omit<HTMLAttributes<HTMLDivElement>, "className" | "style" | "children"> &
@@ -163,6 +167,7 @@ export const DepositForm = forwardRef<HTMLDivElement, DepositFormProps>(function
           ) : (
             <c.ErrorMessage />
           )}
+          <c.PromoCode />
         </ui.PayBody>
       );
       break;
@@ -176,6 +181,7 @@ export const DepositForm = forwardRef<HTMLDivElement, DepositFormProps>(function
           </ui.RouteGrid>
           <c.ErrorMessage />
           <c.CryptoAddress />
+          <c.PromoCode />
         </ui.PayBody>
       );
       break;

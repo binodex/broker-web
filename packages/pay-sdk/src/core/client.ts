@@ -5,6 +5,7 @@ import { PayError, isAbortError, toPayError } from "./errors.js";
 import { createEvent, type PayEvent, type PayEventInput } from "./events.js";
 import { createEmitter, createStore, type ReadableStore } from "./store.js";
 import type {
+  BonusPreview,
   CreateDepositInput,
   CreateSession,
   CreateWithdrawalInput,
@@ -14,6 +15,7 @@ import type {
   FiatDeposit,
   FrameTicket,
   PayActivity,
+  PayBonuses,
   PayContext,
   PayMethods,
   PayMode,
@@ -26,6 +28,8 @@ import {
   IDEMPOTENCY_HEADER,
   PATHS,
   readActivity,
+  readBonusPreview,
+  readBonuses,
   readContext,
   readCryptoDepositResponse,
   readDeposit,
@@ -38,6 +42,8 @@ import {
   readWithdrawal,
   readWithdrawalQuote,
   toActivityQuery,
+  toBonusAttachBody,
+  toBonusPreviewBody,
   toCreateDepositBody,
   toCreateWithdrawalBody,
   toCryptoDepositBody,
@@ -106,6 +112,14 @@ export interface PayClient {
   ) => Promise<Withdrawal>;
   getWithdrawal: (id: string, signal?: AbortSignal) => Promise<Withdrawal>;
   getActivity: (since: number, signal?: AbortSignal) => Promise<PayActivity>;
+  /** Promo codes and the live bonus. Both modes. A backend without promo codes answers `NOT_FOUND`. */
+  getBonuses: (signal?: AbortSignal) => Promise<PayBonuses>;
+  /** What a code gives; a bad code is `valid: false` with a `reason`, never an error. Deposit mode. */
+  previewBonus: (code: string, amountUsd?: string | number, signal?: AbortSignal) => Promise<BonusPreview>;
+  /** Attaches a code to the next deposit. A refusal is `PROMO_CODE_REJECTED` with `details.reason`. Deposit mode. */
+  attachBonus: (code: string) => Promise<PayBonuses>;
+  /** Takes the attached code off. Deposit mode. */
+  detachBonus: () => Promise<PayBonuses>;
   widgetOrigins: () => string[];
   frameOrigins: (declared: readonly unknown[]) => string[];
   onEvent: (listener: (event: PayEvent) => void) => () => void;
@@ -138,7 +152,7 @@ const readAsDataUrl = (file: Blob): Promise<string> =>
   });
 
 interface RequestInit<T> {
-  method: "GET" | "POST";
+  method: "GET" | "POST" | "DELETE";
   path: string;
   query?: Record<string, string>;
   body?: unknown;
@@ -401,6 +415,25 @@ export const createPayClient = (options: PayClientOptions): PayClient => {
         signal,
         read: readActivity,
       }),
+    getBonuses: (signal) =>
+      request({ method: "GET", path: PATHS.bonuses, signal, read: readBonuses }),
+    previewBonus: (code, amountUsd, signal) =>
+      request({
+        method: "POST",
+        path: PATHS.bonusPreview,
+        body: toBonusPreviewBody(code, amountUsd),
+        signal,
+        read: readBonusPreview,
+      }),
+    attachBonus: (code) =>
+      request({
+        method: "POST",
+        path: PATHS.bonusAttach,
+        body: toBonusAttachBody(code),
+        read: readBonuses,
+      }),
+    detachBonus: () =>
+      request({ method: "DELETE", path: PATHS.bonusAttach, read: readBonuses }),
     widgetOrigins: () => auth.widgetOrigins(),
     frameOrigins: (declared) => auth.frameOrigins(declared),
     onEvent: (listener) => emitter.subscribe(listener),

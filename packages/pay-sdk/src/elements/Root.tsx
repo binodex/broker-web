@@ -18,6 +18,7 @@ import { createPayClient } from "../core/client.js";
 import { FALLBACK_CODES } from "../core/errors.js";
 import type { PayEvent } from "../core/events.js";
 import { createDepositFlow, type DepositFlow } from "../core/flows/deposit.js";
+import { createPromoFlow, type PromoFlow } from "../core/flows/promo.js";
 import { createWithdrawFlow, type WithdrawFlow } from "../core/flows/withdraw.js";
 import {
   createTranslator,
@@ -165,6 +166,11 @@ export const Root = forwardRef<HTMLDivElement, RootProps>(function Root(props, r
     [client, mode],
   );
 
+  const promo = useMemo<PromoFlow | null>(
+    () => (mode === "deposit" ? createPromoFlow(client) : null),
+    [client, mode],
+  );
+
   const picker = useMemo(
     () => createStore<PickerState>({ cryptoOpen: false, cryptoCurrency: null, tab: null, country: null, fiatMethodId: null }),
     [flow],
@@ -178,10 +184,12 @@ export const Root = forwardRef<HTMLDivElement, RootProps>(function Root(props, r
     return () => {
       release();
       setTimeout(() => {
-        if (client.destroyed) flow.actions.destroy();
+        if (!client.destroyed) return;
+        flow.actions.destroy();
+        promo?.actions.destroy();
       }, 0);
     };
-  }, [client, flow, open]);
+  }, [client, flow, promo, open]);
 
   const wasOpen = useRef(open);
   useEffect(() => {
@@ -222,6 +230,7 @@ export const Root = forwardRef<HTMLDivElement, RootProps>(function Root(props, r
       client,
       mode,
       flow,
+      promo,
       open,
       setOpen,
       restart,
@@ -235,7 +244,7 @@ export const Root = forwardRef<HTMLDivElement, RootProps>(function Root(props, r
       picker,
       cryptoCache,
     }),
-    [client, mode, flow, open, setOpen, restart, t, locale, dir, theme, skin, unstyled, picker, cryptoCache],
+    [client, mode, flow, promo, open, setOpen, restart, t, locale, dir, theme, skin, unstyled, picker, cryptoCache],
   );
 
   const fallbackActive =
@@ -245,8 +254,10 @@ export const Root = forwardRef<HTMLDivElement, RootProps>(function Root(props, r
     FALLBACK_CODES.has(clientState.error.code);
 
   useEffect(() => {
-    if (fallbackActive) flow.actions.destroy();
-  }, [fallbackActive, flow]);
+    if (!fallbackActive) return;
+    flow.actions.destroy();
+    promo?.actions.destroy();
+  }, [fallbackActive, flow, promo]);
 
   const rootStyle: CSSProperties = { ...(variables as CSSProperties), ...style };
 

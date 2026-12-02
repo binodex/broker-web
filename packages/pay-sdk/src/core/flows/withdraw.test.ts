@@ -7,6 +7,7 @@ import {
   payError,
   sessionSpy,
   withdrawal,
+  withdrawContextWithBonus,
   type FakeReply,
   type FakeRequest,
 } from "../../../test/pay-api.js";
@@ -274,6 +275,125 @@ describe("withdraw flow", () => {
     const total = api.calls("/broker/pay/withdrawals/wd_1").length;
     await vi.advanceTimersByTimeAsync(120_000);
     expect(api.calls("/broker/pay/withdrawals/wd_1").length).toBe(total);
+    flow.actions.destroy();
+    client.destroy();
+  });
+});
+
+describe("withdraw flow with a live promo bonus", () => {
+  it("asks for the burn consent, then sends confirm_burn_bonus", async () => {
+    const { api, flow, client } = setup(undefined, withdrawContextWithBonus());
+    await fill(flow);
+    expect(flow.getSnapshot()).toMatchObject({
+      bonus: { status: "ACTIVE", unlocked: true, bonusLeftUsd: "42.10" },
+      burnConsent: false,
+    });
+    await flow.actions.submit();
+    expect(api.calls("/broker/pay/withdrawals", "POST")).toHaveLength(0);
+    expect(flow.getSnapshot().submitError?.code).toBe("BONUS_BURN_CONFIRM_REQUIRED");
+    flow.actions.setBurnConsent(true);
+    expect(flow.getSnapshot()).toMatchObject({ burnConsent: true, submitError: null });
+    await flow.actions.submit();
+    expect(api.calls("/broker/pay/withdrawals", "POST")[0]?.body).toMatchObject({
+      amount: "100",
+      confirm_burn_bonus: true,
+    });
+    expect(flow.getSnapshot().step).toBe("status");
+    flow.actions.destroy();
+    client.destroy();
+  });
+
+  it("blocks the submit while the bonus locks withdrawals or closes", async () => {
+    const locked = setup(undefined, withdrawContextWithBonus({ unlocked: false, progress_pct: 4.5, unlock_pct: 10 }));
+    await fill(locked.flow);
+    locked.flow.actions.setBurnConsent(true);
+    await locked.flow.actions.submit();
+    expect(locked.api.calls("/broker/pay/withdrawals", "POST")).toHaveLength(0);
+    expect(locked.flow.getSnapshot().submitError).toMatchObject({
+      code: "BONUS_WITHDRAWAL_LOCKED",
+      details: { unlockPct: 10, progressPct: 4.5 },
+    });
+    locked.flow.actions.destroy();
+    locked.client.destroy();
+
+    const closing = setup(undefined, withdrawContextWithBonus({ status: "BURN_PENDING", unlocked: false }));
+    await fill(closing.flow);
+    await closing.flow.actions.submit();
+    expect(closing.api.calls("/broker/pay/withdrawals", "POST")).toHaveLength(0);
+    expect(closing.flow.getSnapshot().submitError?.code).toBe("BONUS_BURN_PENDING");
+    closing.flow.actions.destroy();
+    closing.client.destroy();
+  });
+
+  it("drops the consent and reads the context again when the server says the bonus changed", async () => {
+    let contextCalls = 0;
+    const { flow, client } = setup((request) => {
+      if (request.path === "/broker/pay/context") {
+        contextCalls += 1;
+        return json(200, withdrawContextWithBonus({ bonus_left_usd: contextCalls > 1 ? "12.00" : "42.10" }));
+      }
+      if (request.path === "/broker/pay/withdrawals" && request.method === "POST") {
+        return payError(409, "BONUS_CHANGED");
+      }
+      return undefined;
+    });
+    await fill(flow);
+    flow.actions.setBurnConsent(true);
+    await flow.actions.submit();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(contextCalls).toBe(2);
+    expect(flow.getSnapshot()).toMatchObject({
+      step: "form",
+      burnConsent: false,
+      bonus: { bonusLeftUsd: "12.00" },
+      submitError: { code: "BONUS_CHANGED" },
+    });
+    flow.actions.destroy();
+    client.destroy();
+  });
+
+  it("learns about a bonus the form did not know from the server's 409", async () => {
+    let contextCalls = 0;
+    const { flow, client, events } = setup((request) => {
+      if (request.path === "/broker/pay/context") {
+        contextCalls += 1;
+        return json(200, contextCalls > 1 ? withdrawContextWithBonus() : WITHDRAW_CONTEXT);
+      }
+      if (request.path === "/broker/pay/withdrawals" && request.method === "POST") {
+        return payError(409, "BONUS_BURN_CONFIRM_REQUIRED");
+      }
+      return undefined;
+    });
+    await fill(flow);
+    expect(flow.getSnapshot().bonus).toBeNull();
+    await flow.actions.submit();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flow.getSnapshot()).toMatchObject({
+      step: "form",
+      bonus: { unlocked: true },
+      submitError: { code: "BONUS_BURN_CONFIRM_REQUIRED" },
+    });
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "error", code: "BONUS_BURN_CONFIRM_REQUIRED", scope: "withdrawal.create" }),
+    );
+    flow.actions.setBurnConsent(true);
+    expect(flow.getSnapshot().submitError).toBeNull();
+    flow.actions.destroy();
+    client.destroy();
+  });
+
+  it("keeps OPEN_POSITIONS readable and a new form without the old consent", async () => {
+    const { flow, client } = setup((request) =>
+      request.path === "/broker/pay/withdrawals" && request.method === "POST"
+        ? payError(409, "OPEN_POSITIONS")
+        : undefined,
+    withdrawContextWithBonus());
+    await fill(flow);
+    flow.actions.setBurnConsent(true);
+    await flow.actions.submit();
+    expect(flow.getSnapshot().submitError?.code).toBe("OPEN_POSITIONS");
+    flow.actions.reset();
+    expect(flow.getSnapshot().burnConsent).toBe(false);
     flow.actions.destroy();
     client.destroy();
   });

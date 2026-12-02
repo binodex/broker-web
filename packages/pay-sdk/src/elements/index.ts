@@ -34,6 +34,8 @@ export {
 export type { OnrampDisplay, OnrampProps, RequisitesFrameProps, RequisitesProps } from "./components/deposit.js";
 export { Quote, SlippageWarning, Status } from "./components/status.js";
 export type { StatusProps } from "./components/status.js";
+export { PromoCode, WithdrawBonus } from "./components/bonus.js";
+export type { PromoCodeProps, WithdrawBonusProps } from "./components/bonus.js";
 export { Qr } from "./components/Qr.js";
 export type { QrProps } from "./components/Qr.js";
 export { DepositForm } from "./presets/DepositForm.js";
@@ -76,6 +78,8 @@ export type {
   UseDepositResult,
   UseOnrampResult,
 } from "./hooks/deposit.js";
+export { usePromoCode } from "./hooks/promo.js";
+export type { UsePromoCodeResult } from "./hooks/promo.js";
 export { useCreateWithdrawal, useWithdrawQuote, useWithdrawal } from "./hooks/withdraw.js";
 export type {
   UseCreateWithdrawalResult,
@@ -86,4 +90,15 @@ export type { Appearance, AppearanceSkin, AppearanceTheme, TokenName } from "../
 export type { PayErrorCode } from "../core/errors.js";
 export { PayError } from "../core/errors.js";
 export type { PayEvent, PayEventType } from "../core/events.js";
+export type { PromoPending, PromoView } from "../core/flows/promo.js";
+export type { WithdrawBonusGate } from "../core/rules/bonus.js";
+export type {
+  ActiveBonus,
+  AttachedBonus,
+  BonusPreview,
+  BonusTerms,
+  BonusType,
+  PayBonuses,
+  WithdrawalBonus,
+} from "../core/types.js";
 export type { MessageKey, PayLocale } from "../core/i18n/index.js";

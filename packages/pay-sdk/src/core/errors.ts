@@ -26,6 +26,12 @@ export const SERVER_ERROR_CODES = [
   "IDEMPOTENCY_IN_PROGRESS",
   "PROVIDER_UNAVAILABLE",
   "INTERNAL_ERROR",
+  "PROMO_CODE_REJECTED",
+  "BONUS_WITHDRAWAL_LOCKED",
+  "BONUS_BURN_CONFIRM_REQUIRED",
+  "BONUS_BURN_PENDING",
+  "BONUS_CHANGED",
+  "OPEN_POSITIONS",
 ] as const;
 
 export const CLIENT_ERROR_CODES = [
@@ -50,6 +56,12 @@ export interface PayErrorDetails {
   currency?: string;
   retryAfterSeconds?: number;
   withdrawalId?: string;
+  /** Why a promo code was refused (`PROMO_CODE_REJECTED`), for example `BONUS_EXPIRED`. */
+  reason?: string;
+  /** `BONUS_WITHDRAWAL_LOCKED`: the share of the bonus trading volume (0-100) that opens a withdrawal. */
+  unlockPct?: number;
+  /** `BONUS_WITHDRAWAL_LOCKED`: how much of the bonus trading volume is done, percent. */
+  progressPct?: number;
 }
 
 const SERVER_CODES: ReadonlySet<string> = new Set(SERVER_ERROR_CODES);

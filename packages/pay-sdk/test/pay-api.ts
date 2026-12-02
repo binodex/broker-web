@@ -290,3 +290,67 @@ export const frameTicket = (overrides: Record<string, unknown> = {}) => ({
 export const flush = async (times = 5): Promise<void> => {
   for (let i = 0; i < times; i += 1) await Promise.resolve();
 };
+
+const DAY_MS = 86_400_000;
+
+export const bonusTerms = (overrides: Record<string, unknown> = {}) => ({
+  type: "PERCENT",
+  value: "50",
+  min_deposit_usd: "20.00",
+  max_bonus_usd: "100.00",
+  wager_multiplier: "30",
+  duration_hours: 72,
+  code_expires_at: new Date(Date.now() + 5 * DAY_MS + 60_000).toISOString(),
+  withdrawal_unlock_pct: 10,
+  ...overrides,
+});
+
+export const attachedBonus = (overrides: Record<string, unknown> = {}) => ({
+  code: "WELCOME50",
+  title: "Welcome bonus",
+  ...bonusTerms(),
+  ...overrides,
+});
+
+export const activeBonus = (overrides: Record<string, unknown> = {}) => ({
+  ...attachedBonus(),
+  status: "ACTIVE",
+  bonus_usd: "50.00",
+  bonus_left_usd: "42.10",
+  wagered_usd: "450.00",
+  goal_usd: "1500.00",
+  progress_pct: 30,
+  expires_at: new Date(Date.now() + 2 * DAY_MS).toISOString(),
+  activated_at: new Date(Date.now() - DAY_MS).toISOString(),
+  ...overrides,
+});
+
+export const bonuses = (overrides: Record<string, unknown> = {}) => ({
+  enabled: true,
+  attached: null,
+  active: null,
+  ...overrides,
+});
+
+export const bonusPreview = (overrides: Record<string, unknown> = {}) => ({
+  valid: true,
+  code: "WELCOME50",
+  reason: null,
+  estimated_bonus_usd: null,
+  bonus: { ...attachedBonus(), first_deposit_only: false },
+  ...overrides,
+});
+
+export const withdrawalBonus = (overrides: Record<string, unknown> = {}) => ({
+  status: "ACTIVE",
+  bonus_left_usd: "42.10",
+  progress_pct: 30,
+  unlock_pct: 10,
+  unlocked: true,
+  ...overrides,
+});
+
+export const withdrawContextWithBonus = (overrides: Record<string, unknown> = {}) => ({
+  ...WITHDRAW_CONTEXT,
+  withdrawal: { two_factor_required: false, in_flight_id: null, bonus: withdrawalBonus(overrides) },
+});

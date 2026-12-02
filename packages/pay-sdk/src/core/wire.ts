@@ -1,7 +1,12 @@
 import type { AppearanceSkin } from "./appearance.js";
 import { PayError, codeForStatus, isServerErrorCode } from "./errors.js";
 import type {
+  ActiveBonus,
+  AttachedBonus,
   Balance,
+  BonusPreview,
+  BonusTerms,
+  BonusType,
   CreateDepositInput,
   CreateWithdrawalInput,
   CreditedDeposit,
@@ -18,8 +23,10 @@ import type {
   FiatMethod,
   FiatRail,
   FrameTicket,
+  LiveBonusStatus,
   NextAction,
   PayActivity,
+  PayBonuses,
   PayContext,
   PayMethod,
   PayMethods,
@@ -30,6 +37,7 @@ import type {
   Requisites,
   WithdrawalActivity,
   Withdrawal,
+  WithdrawalBonus,
   WithdrawalQuoteResult,
   WithdrawalStatus,
 } from "./types.js";
@@ -53,6 +61,9 @@ export const PATHS = {
   withdrawal: (id: string) =>
     `/broker/pay/withdrawals/${encodeURIComponent(id)}`,
   activity: "/broker/pay/activity",
+  bonuses: "/broker/pay/bonuses",
+  bonusPreview: "/broker/pay/bonuses/preview",
+  bonusAttach: "/broker/pay/bonuses/attach",
 } as const;
 
 export const IDEMPOTENCY_HEADER = "Idempotency-Key";
@@ -113,6 +124,9 @@ export interface WireErrorEnvelope {
       currency?: string;
       retry_after_seconds?: number;
       withdrawal_id?: string;
+      reason?: string;
+      unlock_pct?: number;
+      progress_pct?: number;
     };
   };
 }
@@ -142,6 +156,12 @@ export interface WireCreateWithdrawalBody extends WireQuoteWithdrawalBody {
     slippage_pct: string | null;
   };
   two_factor_code?: string;
+  confirm_burn_bonus?: boolean;
+}
+
+export interface WireBonusPreviewBody {
+  code: string;
+  amount_usd?: string;
 }
 
 type Json = Record<string, unknown>;
@@ -232,6 +252,11 @@ const WITHDRAWAL_STATUSES = [
 ] as const;
 const DISPLAY_STATUSES = ["pending", "success", "failed"] as const;
 const DEPOSIT_SOURCES = ["crypto", "card", "onramp"] as const;
+const BONUS_TYPES = ["FIXED", "PERCENT"] as const;
+const LIVE_BONUS_STATUSES = ["ACTIVE", "BURN_PENDING"] as const;
+
+const percentOf = (value: unknown, fallback: number): number =>
+  typeof value === "number" && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : fallback;
 
 export const readSessionExtras = (
   data: WireSessionResponse,
@@ -324,6 +349,8 @@ export const readError = (status: number, value: unknown): PayError => {
       ? envelope.message.slice(0, 300)
       : `HTTP ${status}`;
   const retry = details.retry_after_seconds;
+  const unlockPct = details.unlock_pct;
+  const progressPct = details.progress_pct;
   return new PayError(code, message, {
     status,
     details: {
@@ -337,6 +364,9 @@ export const readError = (status: number, value: unknown): PayError => {
       ...(typeof details.withdrawal_id === "string"
         ? { withdrawalId: details.withdrawal_id }
         : {}),
+      ...(typeof details.reason === "string" ? { reason: details.reason.slice(0, 64) } : {}),
+      ...(typeof unlockPct === "number" && Number.isFinite(unlockPct) ? { unlockPct } : {}),
+      ...(typeof progressPct === "number" && Number.isFinite(progressPct) ? { progressPct } : {}),
     },
   });
 };
@@ -349,6 +379,19 @@ const readBalance = (value: unknown): Balance => {
     total: optStr(data, "total"),
     withdrawable: optStr(data, "withdrawable"),
     currency: optStr(data, "currency") ?? "USD",
+  };
+};
+
+// Lenient on purpose: a bonus the SDK cannot read must not take the whole withdrawal form down.
+const readWithdrawalBonus = (value: unknown): WithdrawalBonus | null => {
+  if (!isObject(value)) return null;
+  const status = oneOf<LiveBonusStatus>(value.status, LIVE_BONUS_STATUSES, "ACTIVE");
+  return {
+    status,
+    bonusLeftUsd: optStr(value, "bonus_left_usd"),
+    progressPct: percentOf(value.progress_pct, 0),
+    unlockPct: percentOf(value.unlock_pct, 100),
+    unlocked: status === "ACTIVE" && value.unlocked === true,
   };
 };
 
@@ -365,6 +408,7 @@ export const readContext = (value: unknown): PayContext => {
       ? {
           twoFactorRequired: withdrawal.two_factor_required === true,
           inFlightId: optStr(withdrawal, "in_flight_id"),
+          bonus: readWithdrawalBonus(withdrawal.bonus),
         }
       : null,
     requisitesDelivery: data.requisites_delivery === "raw" ? "raw" : "frame",
@@ -679,6 +723,7 @@ export const toCreateWithdrawalBody = (
       }
     : {}),
   ...(input.twoFactorCode ? { two_factor_code: input.twoFactorCode } : {}),
+  ...(input.confirmBurnBonus === true ? { confirm_burn_bonus: true } : {}),
 });
 
 export const readWithdrawalQuote = (value: unknown): WithdrawalQuoteResult => {
@@ -773,6 +818,64 @@ export const readActivity = (value: unknown): PayActivity => {
     }
   }
   return { serverTime: num(data, "server_time"), deposits, withdrawals };
+};
+
+const readBonusTerms = (data: Json): BonusTerms => ({
+  type: strictOneOf<BonusType>(data.type, BONUS_TYPES, "type"),
+  value: optStr(data, "value"),
+  minDepositUsd: optStr(data, "min_deposit_usd"),
+  maxBonusUsd: optStr(data, "max_bonus_usd"),
+  wagerMultiplier: optStr(data, "wager_multiplier"),
+  durationHours: optNum(data, "duration_hours"),
+  codeExpiresAt: optStr(data, "code_expires_at"),
+  withdrawalUnlockPct: percentOf(data.withdrawal_unlock_pct, 100),
+});
+
+const readAttachedBonus = (data: Json): AttachedBonus => {
+  const code = str(data, "code");
+  return { code, title: optStr(data, "title") ?? code, ...readBonusTerms(data) };
+};
+
+const readActiveBonus = (data: Json): ActiveBonus => ({
+  ...readAttachedBonus(data),
+  status: oneOf<LiveBonusStatus>(data.status, LIVE_BONUS_STATUSES, "ACTIVE"),
+  bonusUsd: optStr(data, "bonus_usd"),
+  bonusLeftUsd: optStr(data, "bonus_left_usd"),
+  wageredUsd: optStr(data, "wagered_usd"),
+  goalUsd: optStr(data, "goal_usd"),
+  progressPct: percentOf(data.progress_pct, 0),
+  expiresAt: optStr(data, "expires_at"),
+  activatedAt: optStr(data, "activated_at"),
+});
+
+export const readBonuses = (value: unknown): PayBonuses => {
+  const data = asObject(value, "bonuses");
+  if (typeof data.enabled !== "boolean") throw invalid("enabled");
+  return {
+    enabled: data.enabled,
+    attached: isObject(data.attached) ? readAttachedBonus(data.attached) : null,
+    active: isObject(data.active) ? readActiveBonus(data.active) : null,
+  };
+};
+
+export const toBonusPreviewBody = (code: string, amountUsd?: string | number): WireBonusPreviewBody => ({
+  code,
+  ...(amountUsd !== undefined && amountUsd !== "" ? { amount_usd: String(amountUsd) } : {}),
+});
+
+export const toBonusAttachBody = (code: string): { code: string } => ({ code });
+
+export const readBonusPreview = (value: unknown): BonusPreview => {
+  const data = asObject(value, "bonus preview");
+  if (typeof data.valid !== "boolean") throw invalid("valid");
+  const bonus = isObject(data.bonus) ? data.bonus : null;
+  return {
+    valid: data.valid,
+    code: optStr(data, "code") ?? "",
+    reason: data.valid ? null : (optStr(data, "reason") ?? "BONUS_CODE_NOT_FOUND"),
+    estimatedBonusUsd: optStr(data, "estimated_bonus_usd"),
+    bonus: bonus ? { ...readAttachedBonus(bonus), firstDepositOnly: bonus.first_deposit_only === true } : null,
+  };
 };
 
 export const REQUISITES_FRAME_MESSAGES = {
