@@ -1,0 +1,284 @@
+name: Publish @binopartner/chart-snapshot
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'packages/chart-snapshot/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/publish-chart-snapshot.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'packages/chart-snapshot/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/publish-chart-snapshot.yml'
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version bump when current version is already published on npm'
+        required: false
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck chart-snapshot
+        run: npm run typecheck -w @binopartner/chart-snapshot
+
+      - name: Run chart-snapshot tests
+        run: npm test -w @binopartner/chart-snapshot
+
+      - name: Build chart-snapshot
+        run: npm run build -w @binopartner/chart-snapshot
+
+      - name: Dry-run package tarball
+        working-directory: packages/chart-snapshot
+        run: npm pack --dry-run
+
+  publish:
+    needs: verify
+    if: >-
+      github.repository == 'binodex/broker-web' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: publish-chart-snapshot
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve target version
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          BUMP_TYPE: ${{ inputs.bump || 'patch' }}
+        run: |
+          node --input-type=module <<'EOF'
+          import { execFileSync } from "node:child_process";
+          import { appendFileSync, readFileSync } from "node:fs";
+
+          const parseSemver = (v) => {
+            const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(v).trim());
+            return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+          };
+
+          const compareSemver = (a, b) =>
+            a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+
+          const pkg = JSON.parse(readFileSync("packages/chart-snapshot/package.json", "utf8"));
+          const encoded = encodeURIComponent(pkg.name);
+
+          let res;
+          for (let attempt = 1; attempt <= 3; attempt++) {
+            res = await fetch(`https://registry.npmjs.org/${encoded}`);
+            if (res.ok || res.status === 404) break;
+            if (attempt < 3) await new Promise((r) => setTimeout(r, 2000 * attempt));
+          }
+          if (!res.ok && res.status !== 404) {
+            throw new Error(`Registry check failed with HTTP ${res.status}`);
+          }
+
+          const data = res.status === 404 ? { versions: {} } : await res.json();
+          const versionsMap = data.versions || {};
+          const alreadyPublished = Boolean(versionsMap[pkg.version]);
+
+          if (!alreadyPublished) {
+            appendFileSync(process.env.GITHUB_OUTPUT, `version=${pkg.version}\n`);
+            appendFileSync(process.env.GITHUB_OUTPUT, "should_publish=true\n");
+            appendFileSync(process.env.GITHUB_OUTPUT, "needs_bump=false\n");
+            console.log(`Will publish ${pkg.name}@${pkg.version} to npm.`);
+            process.exit(0);
+          }
+
+          if (process.env.EVENT_NAME === "push") {
+            const before = process.env.BEFORE_SHA || "";
+            let changed = [];
+            if (before && !/^0+$/.test(before)) {
+              try {
+                changed = execFileSync(
+                  "git",
+                  ["diff", "--name-only", before, process.env.HEAD_SHA, "--", "packages/chart-snapshot"],
+                  { encoding: "utf8" }
+                )
+                  .split("\n")
+                  .map((f) => f.trim())
+                  .filter(Boolean);
+              } catch {
+                changed = [];
+              }
+            }
+            const publishableChanged = changed.filter(
+              (file) =>
+                file !== "packages/chart-snapshot/vitest.config.ts" &&
+                file !== "packages/chart-snapshot/tsconfig.json" &&
+                !file.startsWith("packages/chart-snapshot/test/") &&
+                !file.startsWith("packages/chart-snapshot/scripts/") &&
+                !/\.test\.tsx?$/.test(file)
+            );
+            if (publishableChanged.length === 0) {
+              appendFileSync(process.env.GITHUB_OUTPUT, `version=${pkg.version}\n`);
+              appendFileSync(process.env.GITHUB_OUTPUT, "should_publish=false\n");
+              appendFileSync(process.env.GITHUB_OUTPUT, "needs_bump=false\n");
+              console.log(`::notice::No publishable changes in packages/chart-snapshot and ${pkg.name}@${pkg.version} is already on npm; skipping.`);
+              process.exit(0);
+            }
+          }
+
+          const candidates = [pkg.version, ...Object.keys(versionsMap)]
+            .map(parseSemver)
+            .filter(Boolean)
+            .sort(compareSemver);
+
+          const highest = candidates.length > 0 ? candidates[candidates.length - 1] : [0, 1, 0];
+          const bumpType = process.env.EVENT_NAME === "workflow_dispatch"
+            ? (process.env.BUMP_TYPE || "patch")
+            : "patch";
+
+          let [maj, min, pat] = highest;
+          if (bumpType === "major") {
+            maj += 1;
+            min = 0;
+            pat = 0;
+          } else if (bumpType === "minor") {
+            min += 1;
+            pat = 0;
+          } else {
+            pat += 1;
+          }
+
+          let nextVersion = `${maj}.${min}.${pat}`;
+          while (versionsMap[nextVersion]) {
+            pat += 1;
+            nextVersion = `${maj}.${min}.${pat}`;
+          }
+
+          appendFileSync(process.env.GITHUB_OUTPUT, `version=${nextVersion}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, "should_publish=true\n");
+          appendFileSync(process.env.GITHUB_OUTPUT, "needs_bump=true\n");
+          console.log(`Auto-bumping ${pkg.name} to ${nextVersion} and publishing to npm.`);
+          EOF
+
+      - name: Setup Node.js
+        if: steps.check.outputs.should_publish == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Ensure npm supports OIDC trusted publishing
+        if: steps.check.outputs.should_publish == 'true'
+        run: |
+          node -e '
+            const [maj, min, pat] = process.argv[1].split(".").map((n) => parseInt(n, 10) || 0);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            process.exit(ok ? 0 : 1);
+          ' "$(npm -v)" || npm install -g npm@^11.5.1
+
+      - name: Install dependencies
+        if: steps.check.outputs.should_publish == 'true'
+        run: npm ci
+
+      - name: Bump package version
+        if: steps.check.outputs.should_publish == 'true' && steps.check.outputs.needs_bump == 'true'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: npm version "${VERSION}" --no-git-tag-version -w @binopartner/chart-snapshot
+
+      - name: Build and verify chart-snapshot
+        if: steps.check.outputs.should_publish == 'true'
+        run: |
+          npm run typecheck -w @binopartner/chart-snapshot
+          npm test -w @binopartner/chart-snapshot
+          npm run build -w @binopartner/chart-snapshot
+
+      - name: Publish to npm
+        if: steps.check.outputs.should_publish == 'true'
+        working-directory: packages/chart-snapshot
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${NPM_TOKEN:-}" ]; then
+            trap 'npm config delete //registry.npmjs.org/:_authToken --location=user 2>/dev/null || true' EXIT
+            npm config set //registry.npmjs.org/:_authToken "${NPM_TOKEN}" --location=user
+          fi
+          npm publish --provenance --access public
+
+      - name: Commit version bump and tag release
+        if: steps.check.outputs.should_publish == 'true'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+          NEEDS_BUMP: ${{ steps.check.outputs.needs_bump }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [ "${NEEDS_BUMP}" = "true" ]; then
+            git add packages/chart-snapshot/package.json package-lock.json
+            git commit -m "chore(chart-snapshot): release ${VERSION} [skip ci]"
+            if ! (git pull --rebase origin main && git push origin HEAD:main); then
+              git rebase --abort 2>/dev/null || true
+              echo "::warning::Published ${VERSION} to npm, but could not push version commit back to main."
+            fi
+          fi
+
+          TAG="chart-snapshot-v${VERSION}"
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "Tag ${TAG} already exists on origin."
+          else
+            git tag -a "${TAG}" -m "@binopartner/chart-snapshot ${VERSION}"
+            git push origin "refs/tags/${TAG}" || echo "::warning::Published to npm, but could not push git tag ${TAG}."
+          fi
+
+      - name: Write job summary
+        if: steps.check.outputs.should_publish == 'true'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          {
+            echo "### Published @binopartner/chart-snapshot@${VERSION}"
+            echo ""
+            echo "- Registry: https://www.npmjs.com/package/@binopartner/chart-snapshot/v/${VERSION}"
+            echo "- Tag: \`chart-snapshot-v${VERSION}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,57 @@
+{
+  "name": "@binopartner/chart-snapshot",
+  "version": "0.1.2",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/binodex/broker-web.git",
+    "directory": "packages/chart-snapshot"
+  },
+  "homepage": "https://github.com/binodex/broker-web/tree/main/packages/chart-snapshot#readme",
+  "description": "Binodex chart pictures rendered in your own headless Chrome: the chart page loads once from Binodex, then every picture is drawn in place.",
+  "type": "module",
+  "sideEffects": false,
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "peerDependencies": {
+    "puppeteer": ">=24.27.0",
+    "puppeteer-core": ">=24.27.0"
+  },
+  "peerDependenciesMeta": {
+    "puppeteer": {
+      "optional": true
+    },
+    "puppeteer-core": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.1",
+    "puppeteer-core": "^26.2.0",
+    "typescript": "^5",
+    "vitest": "^4.1.10"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
